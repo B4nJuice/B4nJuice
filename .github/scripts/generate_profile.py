@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import sys
 from datetime import UTC, date, datetime, timedelta
 from html import escape
@@ -15,12 +16,12 @@ W = 640
 TAGLINE = "student @ 42 Lyon"
 ABOUT = (
     "I build things in Python and C, and lately a lot of AI-flavoured tools.",
-    "Mostly 42 projects, side apps and bots that scratch my own itch.",
+    "Side apps and bots that scratch my own itch.",
 )
 FACTS = (("school", "42 Lyon"), ("focus", "AI · Python · C"))
 
-LANGUAGES = ("python", "c", "typescript", "javascript", "rust", "shell", "sql")
-TECHNOLOGIES = ("svelte", "adonisjs", "node.js", "postgresql", "docker", "git", "linux", "make")
+LANGUAGES = ("python", "c", "javascript", "typescript", "shell")
+TECHNOLOGIES = ("node.js", "git", "linux", "make")
 
 # Greys only: darker in light mode, lighter in dark mode, readable on both.
 STYLE = (
@@ -50,10 +51,6 @@ def request(url, data=None):
     except Exception as error:
         print(f"GitHub request failed for {url}: {error}", file=sys.stderr)
         raise
-
-
-def api(path):
-    return request(f"https://api.github.com{path}")
 
 
 def contribution_days():
@@ -139,34 +136,26 @@ def make_stack():
     write("stack.svg", svg(height, body.replace('y2="100%"', f'y2="{height - 4}"') + left + right))
 
 
-def clip(value, size, width):
-    limit = int(width / (size * 0.6))
-    return value if len(value) <= limit else value[: limit - 1] + "…"
+def view_count():
+    req = Request(f"https://komarev.com/ghpvc/?username={USERNAME}&abbreviated=false",
+                  headers={"User-Agent": "profile-generator"})
+    with urlopen(req, timeout=30) as response:
+        numbers = re.findall(r">([\d,.\s]+)</text>", response.read().decode())
+    return int(re.sub(r"\D", "", numbers[-1]))
 
 
-def make_projects(repos):
-    picks = [r for r in repos if not r.get("fork") and not r.get("archived")
-             and r["name"] != USERNAME][:4]
-    rowh = 46
-    body = ""
-    for i, repo in enumerate(picks):
-        y = i * rowh
-        if i:
-            body += f'<line x1="0" y1="{y}" x2="{W}" y2="{y}" class="ln"/>'
-        body += t(repo["name"], 0, y + 20, "hi", 13, 600)
-        desc = repo.get("description")
-        if desc:
-            body += t(clip(desc, 11, W - 130), 0, y + 37, "mu", 11)
-        lang = (repo.get("language") or "").lower()
-        if lang:
-            body += f'<circle cx="{W - text_width(lang, 11) - 12}" cy="{y + 16}" r="3" class="dot"/>'
-            body += t(lang, W, y + 20, "tx", 11, anchor="end")
-        pushed = repo.get("pushed_at", "")[:10]
-        if pushed:
-            body += t(f"updated {pushed}", W, y + 37, "mu", 10, anchor="end")
-    if not picks:
-        body = t("no public projects yet", 0, 20, "mu", 12)
-    write("projects.svg", svg(max(len(picks), 1) * rowh + 4, body))
+def make_views():
+    try:
+        count = f"{view_count():,}".replace(",", " ")
+    except Exception as error:
+        print(f"view counter unavailable: {error}", file=sys.stderr)
+        return  # keep the previous views.svg
+    label = "profile views"
+    x = W - text_width(label, 10) - 10
+    body = (f'<line x1="0" y1="20" x2="{x - text_width(count, 16) - 14:.0f}" y2="20" class="ln" '
+            f'stroke-dasharray="1 4" stroke-linecap="round"/>'
+            f'{t(count, x - 8, 25, "hi", 16, 700, "end")}{t(label, W, 25, "mu", 10, anchor="end")}')
+    write("views.svg", svg(34, body))
 
 
 def streaks(days):
@@ -234,15 +223,14 @@ def make_weekday(days):
 
 
 def main():
-    repos = api(f"/users/{USERNAME}/repos?per_page=100&sort=pushed")
     days = contribution_days()
-    for name in ("stack", "projects", "activity"):
+    for name in ("stack", "activity"):
         make_header(name)
     make_hero()
     make_stack()
-    make_projects(repos)
     make_activity(days)
     make_weekday(days)
+    make_views()
 
 
 if __name__ == "__main__":
