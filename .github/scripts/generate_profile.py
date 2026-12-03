@@ -342,23 +342,6 @@ def make_activity(days, prev_days):
     write("activity.svg", svg(238, body))
 
 
-def make_weekday(days):
-    names = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-    totals = [0] * 7
-    for d in days:
-        totals[date.fromisoformat(d["date"]).weekday()] += d["contributionCount"]
-    peak = max(totals) or 1
-    body, rowh, labelw, barw = "", 18, 40, W - 100
-    for i, (name, value) in enumerate(zip(names, totals)):
-        y = i * rowh
-        w = max(2, value / peak * barw)
-        cls = "dot" if value == peak else "bar"
-        body += t(name, 0, y + 12, "mu", 10)
-        body += f'<rect x="{labelw}" y="{y + 4}" width="{w:.0f}" height="9" rx="2" class="{cls}"/>'
-        body += t(value, W, y + 12, "tx", 10, anchor="end")
-    write("weekday.svg", svg(7 * rowh, body))
-
-
 def pct(now, before):
     if not before:
         return "new" if now else "±0%"
@@ -390,12 +373,11 @@ FAKE_REPOS = (("minishell", 312, 40), ("ai-notes", 140, 25), ("discord-bot", 96,
 def main():
     days, prev_days = fake_days() if FAKE else contribution_days()
     repos = FAKE_REPOS if FAKE else repositories()
-    for name in ("stack", "activity"):
+    for name in ("stack", "activity", "game"):
         make_header(name)
     make_hero(repos)
     make_stack()
     make_activity(days, prev_days)
-    make_weekday(days)
     make_views()
     if FAKE:
         stages = (1, 4, 12, 26, 52)
