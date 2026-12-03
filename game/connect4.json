@@ -5,7 +5,9 @@
   "ai": 0,
   "draw": 0
  },
- "players": {},
+ "players": {
+  "B4nJuice": 1
+ },
  "last": null,
  "board": [
   [],
@@ -16,6 +18,11 @@
   [],
   []
  ],
- "votes": [],
+ "votes": [
+  [
+   "B4nJuice",
+   3
+  ]
+ ],
  "moves": []
 }
