@@ -1,3 +1,5 @@
+<div align="center">
+
 <img src="./assets/hero.svg" width="640" alt="B4nJuice, student at 42 Lyon"/>
 
 <img src="./assets/hd-stack.svg" width="640" alt="stack"/>
@@ -13,3 +15,5 @@
 <img src="./assets/views.svg" width="640" alt="Profile views"/>
 
 <img src="https://komarev.com/ghpvc/?username=B4nJuice" width="1" height="1" alt=""/>
+
+</div>
