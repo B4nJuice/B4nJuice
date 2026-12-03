@@ -6,7 +6,8 @@
   "draw": 0
  },
  "players": {
-  "B4nJuice": 1
+  "B4nJuice": 1,
+  "0xS4cha": 1
  },
  "last": null,
  "board": [
@@ -22,6 +23,10 @@
   [
    "B4nJuice",
    3
+  ],
+  [
+   "0xS4cha",
+   4
   ]
  ],
  "moves": []
