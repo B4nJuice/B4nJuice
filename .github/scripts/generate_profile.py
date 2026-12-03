@@ -2,15 +2,19 @@
 """Generate grey, theme-aware SVG profile assets from GitHub's API."""
 
 import json
+import math
 import os
+import random
 import re
 import sys
+import textwrap
 from datetime import UTC, date, datetime, timedelta
 from html import escape
 from urllib.request import Request, urlopen
 
 USERNAME = "B4nJuice"
-OUT = os.path.join(os.path.dirname(__file__), "..", "..", "assets")
+OUT = os.getenv("PROFILE_OUT") or os.path.join(os.path.dirname(__file__), "..", "..", "assets")
+FAKE = os.getenv("PROFILE_FAKE") == "1"  # made-up data, no network: for `make preview`
 W = 640
 
 TAGLINE = "student @ 42 Lyon"
@@ -54,14 +58,23 @@ def request(url, data=None):
 
 
 def contribution_days():
-    query = """query($login: String!) { user(login: $login) { contributionsCollection {
-      contributionCalendar { weeks { contributionDays { contributionCount date } } } } } }"""
+    """Return (last year's calendar, the year before it) as lists of days."""
+    query = """query($login: String!, $from: DateTime!, $to: DateTime!) { user(login: $login) {
+      cur: contributionsCollection { ...cal }
+      prev: contributionsCollection(from: $from, to: $to) { ...cal } } }
+      fragment cal on ContributionsCollection {
+      contributionCalendar { weeks { contributionDays { contributionCount date } } } }"""
+    now = datetime.now(UTC)
+    variables = {"login": USERNAME,
+                 "from": (now - timedelta(days=740)).strftime("%Y-%m-%dT00:00:00Z"),
+                 "to": (now - timedelta(days=376)).strftime("%Y-%m-%dT00:00:00Z")}
     payload = request("https://api.github.com/graphql",
-                      json.dumps({"query": query, "variables": {"login": USERNAME}}).encode())
+                      json.dumps({"query": query, "variables": variables}).encode())
     if payload.get("errors"):
         raise RuntimeError(f"GraphQL failed: {payload['errors']}")
-    weeks = payload["data"]["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
-    return [d for week in weeks for d in week["contributionDays"]]
+    user = payload["data"]["user"]
+    return tuple([d for week in user[k]["contributionCalendar"]["weeks"] for d in week["contributionDays"]]
+                 for k in ("cur", "prev"))
 
 
 def svg(height, body):
@@ -93,20 +106,81 @@ def make_header(name):
     write(f"hd-{name}.svg", svg(24, body))
 
 
-def make_hero():
+SCENE_W = 250    # width of the scene on the right of the hero
+PLANETS = 6      # repos shown
+
+
+def repositories():
+    """Own public repos as (name, total commits, commits in the last 30 days).
+
+    privacy: PUBLIC matters: run locally with a personal token, the API would
+    also return private repos.
+    """
+    query = """query($login: String!, $since: GitTimestamp!) { user(login: $login) {
+      repositories(first: 100, ownerAffiliations: OWNER, isFork: false, privacy: PUBLIC, orderBy: {field: PUSHED_AT, direction: DESC}) {
+        nodes { name defaultBranchRef { target { ... on Commit {
+          all: history { totalCount } recent: history(since: $since) { totalCount } } } } } } } }"""
+    since = (datetime.now(UTC) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    payload = request("https://api.github.com/graphql",
+                      json.dumps({"query": query, "variables": {"login": USERNAME, "since": since}}).encode())
+    if payload.get("errors"):
+        raise RuntimeError(f"GraphQL failed: {payload['errors']}")
+    repos = []
+    for node in payload["data"]["user"]["repositories"]["nodes"]:
+        target = (node["defaultBranchRef"] or {}).get("target") or {}
+        if node["name"] != USERNAME and "all" in target:  # skip this profile repo and empty ones
+            repos.append((node["name"], target["all"]["totalCount"], target["recent"]["totalCount"]))
+    return repos
+
+
+def solar_system(repos, x0, height):
+    """Repos orbiting the sun: size = commits, speed = commits in the last 30 days.
+
+    Orbits are ellipses (a tilted disc seen from above); each planet rides its
+    orbit with animateMotion, so the browser moves it smoothly.
+    """
+    repos = sorted(repos, key=lambda r: -r[1])[:PLANETS]
+    cx, cy = x0 + SCENE_W / 2, height * 0.46
+    most = max((r[1] for r in repos), default=1) or 1
+    # the sun, breathing slowly
+    body = (f'<circle cx="{cx}" cy="{cy}" r="13" class="tn ln"><animate attributeName="r" values="12;15;12" '
+            f'dur="4s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1;0.45 0 0.55 1"/></circle>'
+            f'<circle cx="{cx}" cy="{cy}" r="7" class="dot"/>')
+    planets = ""
+    for i, (name, commits, recent) in enumerate(sorted(repos, key=lambda r: -r[2])):  # busiest closest
+        rx = 28 + i * 72 / max(len(repos) - 1, 1)  # outer orbit + half a label stays in the scene
+        ry = rx * 0.55
+        orbit = (f"M{cx + rx:.1f} {cy:.1f}A{rx:.1f} {ry:.1f} 0 1 1 {cx - rx:.1f} {cy:.1f}"
+                 f"A{rx:.1f} {ry:.1f} 0 1 1 {cx + rx:.1f} {cy:.1f}")
+        body += f'<path d="{orbit}" class="ln" stroke-dasharray="1 4"/>'
+        r = 2.5 + 5 * math.sqrt(commits / most)
+        period = 60 / (1 + math.sqrt(recent))  # quiet repos crawl, busy ones spin (60s .. ~8s)
+        phase = (i * 0.37 % 1) * period          # spread them around their orbits
+        planets += (f'<g><circle r="{r:.1f}" class="{"dot" if recent else "bar"}"/>'
+                    f'{t(name if len(name) <= 12 else name[:11] + "…", 0, -r - 4, "tx" if recent else "mu", 9, anchor="middle")}'
+                    f'<animateMotion path="{orbit}" dur="{period:.1f}s" begin="-{phase:.1f}s" '
+                    f'repeatCount="indefinite"/></g>')
+    body += planets
+    body += t("repos · size = commits · speed = last 30 days", cx, height - 2, "mu", 9, anchor="middle")
+    return body
+
+
+def make_hero(repos):
     body = t(USERNAME, 0, 34, "hi", 30, 700)
     body += t(TAGLINE, text_width(USERNAME, 30) + 14, 34, "mu", 13)
     y = 66
-    for line in ABOUT:
-        body += t(line, 0, y, "tx", 12)
-        y += 19
+    for paragraph in ABOUT:
+        for line in textwrap.wrap(paragraph, 50):
+            body += t(line, 0, y, "tx", 12)
+            y += 19
     y += 14
     x = 0
     for key, value in FACTS:
         body += (f'<text x="{x}" y="{y}" font-size="11"><tspan class="mu">{escape(key)}</tspan>'
                  f'<tspan class="hi" dx="8">{escape(value)}</tspan></text>')
-        x += 240
-    write("hero.svg", svg(y + 10, body))
+        x += 180
+    height = max(y + 10, 170)
+    write("hero.svg", svg(height, body + solar_system(repos, W - SCENE_W, height)))
 
 
 def pills(items, x0, y0, col_width, filled):
@@ -146,7 +220,7 @@ def view_count():
 
 def make_views():
     try:
-        count = f"{view_count():,}".replace(",", " ")
+        count = f"{1234 if FAKE else view_count():,}".replace(",", " ")
     except Exception as error:
         print(f"view counter unavailable: {error}", file=sys.stderr)
         return  # keep the previous views.svg
@@ -158,51 +232,114 @@ def make_views():
     write("views.svg", svg(34, body))
 
 
-def streaks(days):
-    active = {d["date"] for d in days if d["contributionCount"]}
-    current, day = 0, datetime.now(UTC).date()
-    if day.isoformat() not in active:
-        day -= timedelta(days=1)  # today not over yet
-    while day.isoformat() in active:
-        current += 1
-        day -= timedelta(days=1)
-    best = run = 0
-    prev = None
-    for d in sorted(date.fromisoformat(x) for x in active):
-        run = run + 1 if prev and d - prev == timedelta(days=1) else 1
-        best, prev = max(best, run), d
-    return current, best
+def week_streak(counts, today):
+    """Consecutive weeks (Sunday to Saturday, like GitHub) with at least one contribution."""
+    week = today - timedelta(days=(today.weekday() + 1) % 7)  # this week's Sunday
+
+    def active(start):
+        return any(counts.get((start + timedelta(days=i)).isoformat()) for i in range(7))
+
+    if not active(week):
+        week -= timedelta(days=7)  # this week isn't over yet
+    streak = 0
+    while active(week):
+        streak += 1
+        week -= timedelta(days=7)
+    return streak
 
 
-def make_activity(days):
+# flame drawn in a unit box: x centred on 0, base at y = 0, tip at y = -1
+FLAME = ((0, 0), [(-.30, 0, -.42, -.17, -.42, -.38),       # round left belly
+                  (-.42, -.60, -.22, -.70, -.14, -1.0),    # left side up to the tip
+                  (-.02, -.86, .06, -.78, .05, -.64),      # down the inside of the tip
+                  (.13, -.70, .21, -.74, .26, -.84),       # up to the small right tongue
+                  (.38, -.66, .42, -.52, .42, -.38),       # right side
+                  (.42, -.15, .28, 0, 0, 0)])              # back to the base
+CORE = ((0, -.06), [(-.17, -.06, -.25, -.16, -.24, -.30),
+                    (-.23, -.42, -.12, -.48, -.06, -.64),
+                    (.02, -.52, .08, -.48, .12, -.52),
+                    (.16, -.44, .25, -.38, .24, -.27),
+                    (.23, -.14, .15, -.06, 0, -.06)])
+
+
+def flame(cx, base, streak):
+    """A flame, taller with a longer streak, the streak number inside."""
+    height = 62 + 34 * min(1, math.log1p(streak) / math.log1p(52))  # a year of weeks = full size
+
+    def path(shape):
+        (x0, y0), curves = shape
+        d = f"M{cx + x0 * height:.1f} {base + y0 * height:.1f}"
+        for c in curves:
+            d += "C" + " ".join(f"{cx + c[i] * height:.1f} {base + c[i + 1] * height:.1f}" for i in (0, 2, 4))
+        return d + "Z"
+
+    body = f'<path d="{path(FLAME)}" class="tn st" stroke-width="1.5" stroke-linejoin="round"/>'
+    body += f'<path d="{path(CORE)}" class="bar"/>'
+    body += t(streak, cx, base - height * 0.2, "hi", round(12 + height * 0.15), 700, "middle")
+    body += t("week streak", cx, base + 16, "mu", 10, anchor="middle")
+    return body
+
+
+def make_activity(days, prev_days):
+    counts = {d["date"]: d["contributionCount"] for d in prev_days + days}
+
+    def window(end, length=30):  # contributions in the `length` days ending at `end`
+        return sum(counts.get((end - timedelta(days=i)).isoformat(), 0) for i in range(length))
+
     values = [d["contributionCount"] for d in days]
-    weekly = [sum(values[i:i + 7]) for i in range(0, len(values), 7)]
-    total = sum(values)
-    current, best = streaks(days)
-    stats = ((total, "contributions / year"), (sum(v > 0 for v in values), "active days"),
-             (current, "day streak"), (best, "best streak"))
+    today = date.fromisoformat(days[-1]["date"])
+    year_ago = today - timedelta(days=364)  # same weekday
+    # three columns spread like flex `space-evenly`: left stats, flame, right stats
+    columns = (((sum(values), "contributions / year"),
+                (pct(window(today, 365), window(year_ago, 365)), "year over year")),
+               ((window(today), "last 30 days"),
+                (pct(window(today), window(today - timedelta(days=30))), "vs previous 30 days")))
+    widths = [max(max(text_width(str(v), 24), text_width(l, 10)) for v, l in col) for col in columns]
+    flame_w = 90  # widest flame, about 0.84 of its 96 px height
+    gap = (W - sum(widths) - flame_w) / 4
+    lefts = (gap, W - gap - widths[1])
     body = ""
-    for i, (value, label) in enumerate(stats):
-        x = i * 165
-        body += t(value, x, 30, "hi", 24, 700) + t(label, x, 48, "mu", 10)
+    for x, col in zip(lefts, columns):
+        for row, (value, label) in enumerate(col):
+            y = row * 58
+            body += t(value, x, y + 30, "hi", 24, 700) + t(label, x, y + 48, "mu", 10)
+    flame_cx = gap + widths[0] + gap + flame_w / 2
+    body += flame(flame_cx, 100, week_streak(counts, today))
 
-    top, bottom = 70, 150
-    peak = max(weekly, default=0) or 1
+    # weekly totals, and the same weeks one year earlier
+    weeks = [date.fromisoformat(d["date"]) for d in days[::7]]
+    weekly = [sum(values[i:i + 7]) for i in range(0, len(values), 7)]
+    last_year = [sum(counts.get((w - timedelta(days=364 - k)).isoformat(), 0) for k in range(7))
+                 for w in weeks]
+    top, bottom = 132, 212
+    peak = max(weekly + last_year, default=0) or 1
     step = W / max(len(weekly) - 1, 1)
-    pts = [(i * step, bottom - v / peak * (bottom - top)) for i, v in enumerate(weekly)]
-    line = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+
+    def points(series):
+        return " ".join(f"{i * step:.1f},{bottom - v / peak * (bottom - top):.1f}" for i, v in enumerate(series))
+
     for frac in (0, 0.5, 1):
         y = bottom - frac * (bottom - top)
         body += f'<line x1="0" y1="{y:.1f}" x2="{W}" y2="{y:.1f}" class="ln" stroke-dasharray="1 4"/>'
-    if pts:
+    if weekly:
+        line = points(weekly)
+        body += (f'<polyline points="{points(last_year)}" class="st" stroke-width="1" stroke-opacity=".45" '
+                 f'stroke-dasharray="3 3" stroke-linejoin="round"/>')
         body += f'<polygon points="0,{bottom} {line} {W},{bottom}" class="tn"/>'
         body += (f'<polyline points="{line}" class="st" stroke-width="1.6" stroke-linejoin="round" '
                  f'stroke-linecap="round" pathLength="1" stroke-dasharray="1" stroke-dashoffset="0">'
                  f'<animate attributeName="stroke-dashoffset" from="1" to="0" dur="1.8s" '
                  f'calcMode="spline" keyTimes="0;1" keySplines="0.16 1 0.3 1"/></polyline>')
-    body += t("weekly contributions", 0, 168, "mu", 10)
-    body += t(f"peak {max(weekly, default=0)} / week", W, 168, "mu", 10, anchor="end")
-    write("activity.svg", svg(176, body))
+    body += t(f"weekly contributions · peak {max(weekly, default=0)} / week", 0, 230, "mu", 10)
+    legend_x = W - text_width("last year", 10)
+    body += t("last year", W, 230, "mu", 10, anchor="end")
+    body += (f'<line x1="{legend_x - 26:.0f}" y1="226" x2="{legend_x - 8:.0f}" y2="226" class="st" '
+             f'stroke-opacity=".45" stroke-dasharray="3 3"/>')
+    legend_x -= 34 + text_width("this year", 10)
+    body += t("this year", legend_x, 230, "mu", 10)
+    body += (f'<line x1="{legend_x - 26:.0f}" y1="226" x2="{legend_x - 8:.0f}" y2="226" class="st" '
+             f'stroke-width="1.6"/>')
+    write("activity.svg", svg(238, body))
 
 
 def make_weekday(days):
@@ -222,15 +359,47 @@ def make_weekday(days):
     write("weekday.svg", svg(7 * rowh, body))
 
 
+def pct(now, before):
+    if not before:
+        return "new" if now else "±0%"
+    change = round((now - before) / before * 100)
+    return f"×{now / before:.0f}" if change >= 1000 else f"{change:+d}%"
+
+
+def fake_days():
+    """Two years of plausible contributions, same shape as contribution_days()."""
+    rng = random.Random(42)
+    today = datetime.now(UTC).date()
+    start = today - timedelta(days=(today.weekday() + 1) % 7 + 52 * 7)  # a Sunday, like GitHub
+    def year(first, last, busy):
+        out, day = [], first
+        while day <= last:
+            mood = 0.5 + 0.5 * math.sin(day.toordinal() / 9)  # busy weeks, quiet weeks
+            active = rng.random() < busy * mood * (0.5 if day.weekday() >= 5 else 1)
+            out.append({"date": day.isoformat(),
+                        "contributionCount": round(rng.randint(1, 4) + 10 * mood) if active else 0})
+            day += timedelta(days=1)
+        return out
+    return year(start, today, 0.6), year(start - timedelta(days=371), start - timedelta(days=1), 0.25)
+
+
+FAKE_REPOS = (("minishell", 312, 40), ("ai-notes", 140, 25), ("discord-bot", 96, 3),
+              ("push_swap", 88, 0), ("dotfiles", 54, 8), ("so_long", 41, 0))
+
+
 def main():
-    days = contribution_days()
+    days, prev_days = fake_days() if FAKE else contribution_days()
+    repos = FAKE_REPOS if FAKE else repositories()
     for name in ("stack", "activity"):
         make_header(name)
-    make_hero()
+    make_hero(repos)
     make_stack()
-    make_activity(days)
+    make_activity(days, prev_days)
     make_weekday(days)
     make_views()
+    if FAKE:
+        stages = (1, 4, 12, 26, 52)
+        write("flames.svg", svg(130, "".join(flame(64 + i * 128, 104, n) for i, n in enumerate(stages))))
 
 
 if __name__ == "__main__":
