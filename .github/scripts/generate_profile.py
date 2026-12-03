@@ -106,66 +106,76 @@ def make_header(name):
     write(f"hd-{name}.svg", svg(24, body))
 
 
-SCENE_W = 250    # width of the scene on the right of the hero
-PLANETS = 6      # repos shown
+SCENE_W = 250    # width of the 3D scene on the right of the hero
+FRAMES = 24      # key angles per full turn, the browser interpolates between them
+TURN = 20        # seconds per full turn
 
 
-def repositories():
-    """Own public repos as (name, total commits, commits in the last 30 days).
+def torus_3d(days, x0, height):
+    """Last year's contributions wrapped on a rotating wireframe torus.
 
-    privacy: PUBLIC matters: run locally with a personal token, the API would
-    also return private repos.
+    Around the ring: one cross-section per week. Around the tube: one vertex per
+    weekday, pushed outwards by that day's contributions.
+    GitHub strips scripts, so each line is projected from FRAMES angles and SMIL
+    morphs its `d` between them (same commands in every frame, so it interpolates
+    smoothly); its opacity follows its depth, fading as it goes behind.
     """
-    query = """query($login: String!, $since: GitTimestamp!) { user(login: $login) {
-      repositories(first: 100, ownerAffiliations: OWNER, isFork: false, privacy: PUBLIC, orderBy: {field: PUSHED_AT, direction: DESC}) {
-        nodes { name defaultBranchRef { target { ... on Commit {
-          all: history { totalCount } recent: history(since: $since) { totalCount } } } } } } } }"""
-    since = (datetime.now(UTC) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    payload = request("https://api.github.com/graphql",
-                      json.dumps({"query": query, "variables": {"login": USERNAME, "since": since}}).encode())
-    if payload.get("errors"):
-        raise RuntimeError(f"GraphQL failed: {payload['errors']}")
-    repos = []
-    for node in payload["data"]["user"]["repositories"]["nodes"]:
-        target = (node["defaultBranchRef"] or {}).get("target") or {}
-        if node["name"] != USERNAME and "all" in target:  # skip this profile repo and empty ones
-            repos.append((node["name"], target["all"]["totalCount"], target["recent"]["totalCount"]))
-    return repos
+    weeks = [days[i:i + 7] for i in range(0, len(days), 7)]
+    weeks[-1] += [{"contributionCount": 0}] * (7 - len(weeks[-1]))  # current week is partial
+    peak = max((d["contributionCount"] for d in days), default=0) or 1
+    big, tube = 1.0, 0.3
+    tilt, pitch = math.radians(35), math.radians(18)
+    scale, cx, cy = SCENE_W / 3.7, x0 + SCENE_W / 2, height * 0.49
 
+    # model space: torus lying flat, tilted about the x axis
+    model = []
+    for i, week in enumerate(weeks):
+        u = 2 * math.pi * i / len(weeks)
+        ring = []
+        for k, day in enumerate(week):
+            v = 2 * math.pi * k / 7
+            r = tube * (1 + 0.6 * math.sqrt(day["contributionCount"] / peak))  # sqrt tames spikes
+            x, z, y = (big + r * math.cos(v)) * math.cos(u), (big + r * math.cos(v)) * math.sin(u), r * math.sin(v)
+            ring.append((x, y * math.cos(tilt) - z * math.sin(tilt), y * math.sin(tilt) + z * math.cos(tilt)))
+        model.append(ring)
 
-def solar_system(repos, x0, height):
-    """Repos orbiting the sun: size = commits, speed = commits in the last 30 days.
+    def project(yaw, x, y, z):
+        xr, zr = x * math.cos(yaw) - z * math.sin(yaw), x * math.sin(yaw) + z * math.cos(yaw)
+        sy, depth = y * math.cos(pitch) - zr * math.sin(pitch), y * math.sin(pitch) + zr * math.cos(pitch)
+        return cx + scale * xr, cy - scale * sy, depth
 
-    Orbits are ellipses (a tilted disc seen from above); each planet rides its
-    orbit with animateMotion, so the browser moves it smoothly.
-    """
-    repos = sorted(repos, key=lambda r: -r[1])[:PLANETS]
-    cx, cy = x0 + SCENE_W / 2, height * 0.46
-    most = max((r[1] for r in repos), default=1) or 1
-    # the sun, breathing slowly
-    body = (f'<circle cx="{cx}" cy="{cy}" r="13" class="tn ln"><animate attributeName="r" values="12;15;12" '
-            f'dur="4s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1;0.45 0 0.55 1"/></circle>'
-            f'<circle cx="{cx}" cy="{cy}" r="7" class="dot"/>')
-    planets = ""
-    for i, (name, commits, recent) in enumerate(sorted(repos, key=lambda r: -r[2])):  # busiest closest
-        rx = 28 + i * 72 / max(len(repos) - 1, 1)  # outer orbit + half a label stays in the scene
-        ry = rx * 0.55
-        orbit = (f"M{cx + rx:.1f} {cy:.1f}A{rx:.1f} {ry:.1f} 0 1 1 {cx - rx:.1f} {cy:.1f}"
-                 f"A{rx:.1f} {ry:.1f} 0 1 1 {cx + rx:.1f} {cy:.1f}")
-        body += f'<path d="{orbit}" class="ln" stroke-dasharray="1 4"/>'
-        r = 2.5 + 5 * math.sqrt(commits / most)
-        period = 60 / (1 + math.sqrt(recent))  # quiet repos crawl, busy ones spin (60s .. ~8s)
-        phase = (i * 0.37 % 1) * period          # spread them around their orbits
-        planets += (f'<g><circle r="{r:.1f}" class="{"dot" if recent else "bar"}"/>'
-                    f'{t(name if len(name) <= 12 else name[:11] + "…", 0, -r - 4, "tx" if recent else "mu", 9, anchor="middle")}'
-                    f'<animateMotion path="{orbit}" dur="{period:.1f}s" begin="-{phase:.1f}s" '
-                    f'repeatCount="indefinite"/></g>')
-    body += planets
-    body += t("repos · size = commits · speed = last 30 days", cx, height - 2, "mu", 9, anchor="middle")
+    # the wireframe as fixed polylines of model points: rings around the tube,
+    # and the 7 lines around the ring cut into short pieces so each has one depth
+    n = len(model)
+    lines = [ring + ring[:1] for ring in model]
+    for k in range(7):
+        for start in range(0, n, 6):
+            lines.append([model[i % n][k] for i in range(start, min(start + 6, n) + 1)])
+
+    def path(points):
+        d = f"M{points[0][0]:.1f} {points[0][1]:.1f}" + "".join(
+            f"l{b[0] - a[0]:.1f} {b[1] - a[1]:.1f}" for a, b in zip(points, points[1:]))
+        return d.replace(" -", "-")
+
+    def opacity(points):
+        depth = sum(p[2] for p in points) / len(points)  # about -1.4 (back) .. 1.4 (front)
+        return f"{0.15 + 0.85 * min(1, max(0, (depth + 1.2) / 2.4)):.2f}"
+
+    yaws = [2 * math.pi * k / FRAMES for k in range(FRAMES + 1)]  # last = first, closes the loop
+    body = ""
+    for line in lines:
+        frames = [[project(yaw, *p) for p in line] for yaw in yaws]
+        ds, ops = [path(f) for f in frames], [opacity(f) for f in frames]
+        body += (f'<path d="{ds[0]}" class="st" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round" '
+                 f'stroke-opacity="{ops[0]}">'
+                 f'<animate attributeName="d" values="{";".join(ds)}" dur="{TURN}s" repeatCount="indefinite"/>'
+                 f'<animate attributeName="stroke-opacity" values="{";".join(ops)}" dur="{TURN}s" '
+                 f'repeatCount="indefinite"/></path>')
+    body += t("last year · one ring per week", x0 + SCENE_W / 2, height - 2, "mu", 9, anchor="middle")
     return body
 
 
-def make_hero(repos):
+def make_hero(days):
     body = t(USERNAME, 0, 34, "hi", 30, 700)
     body += t(TAGLINE, text_width(USERNAME, 30) + 14, 34, "mu", 13)
     y = 66
@@ -180,7 +190,7 @@ def make_hero(repos):
                  f'<tspan class="hi" dx="8">{escape(value)}</tspan></text>')
         x += 180
     height = max(y + 10, 170)
-    write("hero.svg", svg(height, body + solar_system(repos, W - SCENE_W, height)))
+    write("hero.svg", svg(height, body + torus_3d(days, W - SCENE_W, height)))
 
 
 def pills(items, x0, y0, col_width, filled):
@@ -366,16 +376,11 @@ def fake_days():
     return year(start, today, 0.6), year(start - timedelta(days=371), start - timedelta(days=1), 0.25)
 
 
-FAKE_REPOS = (("minishell", 312, 40), ("ai-notes", 140, 25), ("discord-bot", 96, 3),
-              ("push_swap", 88, 0), ("dotfiles", 54, 8), ("so_long", 41, 0))
-
-
 def main():
     days, prev_days = fake_days() if FAKE else contribution_days()
-    repos = FAKE_REPOS if FAKE else repositories()
-    for name in ("stack", "activity", "game"):
+    for name in ("stack", "activity"):
         make_header(name)
-    make_hero(repos)
+    make_hero(days)
     make_stack()
     make_activity(days, prev_days)
     make_views()

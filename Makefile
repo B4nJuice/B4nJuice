@@ -5,7 +5,6 @@ PREVIEW := preview
 
 preview:
 	@PROFILE_FAKE=1 PROFILE_OUT=$(PREVIEW)/assets python3 .github/scripts/generate_profile.py
-	@PROFILE_FAKE=1 PROFILE_OUT=$(PREVIEW)/assets python3 .github/scripts/connect4.py
 	@{ echo '<!DOCTYPE html><meta charset="utf-8"><title>profile preview</title>'; \
 	   echo '<style>body{margin:40px;background:#fff}@media(prefers-color-scheme:dark){body{background:#0d1117}}img{margin:8px 0}</style>'; \
 	   grep -v komarev README.md; \
