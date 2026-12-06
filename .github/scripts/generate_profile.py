@@ -25,7 +25,7 @@ ABOUT = (
 FACTS = (("school", "42 Lyon"), ("focus", "AI · Python · C"))
 
 LANGUAGES = ("python", "c", "javascript", "typescript", "shell")
-TECHNOLOGIES = ("node.js", "git", "linux", "make")
+TECHNOLOGIES = ("node.js", "git", "linux", "make", "pytorch", "opengl")
 
 # Greys only: darker in light mode, lighter in dark mode, readable on both.
 STYLE = (
